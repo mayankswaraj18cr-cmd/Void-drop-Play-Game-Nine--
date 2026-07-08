@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>VOID DROP - Day 9</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none}
+  html,body{overflow:hidden;touch-action:none;background:#050508}
+  body{font-family:'Courier New',monospace;color:#eee;display:flex;flex-direction:column;align-items:center;padding:10px}
+  h1{font-size:22px;letter-spacing:5px;color:#7fff00;text-shadow:0 0 12px rgba(127,255,0,.4);margin-bottom:2px}
+  #sub{color:#555;font-size:10px;margin-bottom:7px}
+  #main{display:flex;gap:10px;align-items:flex-start}
+  #wrap{position:relative;border:2px solid #1a2200;box-shadow:0 0 24px rgba(127,255,0,.06)}
+  canvas{display:block}
+  #side{display:flex;flex-direction:column;gap:10px;min-width:72px}
+  .panel{background:#0a0d04;border:1px solid #1a2200;padding:8px;border-radius:4px}
+  .panel label{font-size:9px;color:#556600;display:block;margin-bottom:4px;letter-spacing:1px}
+  .panel .val{font-size:13px;color:#7fff00}
+  #nextCv{display:block}
+  #overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(5,5,8,.93);text-align:center;padding:18px}
+  #overlay h2{font-size:20px;color:#7fff00;letter-spacing:3px;margin-bottom:8px}
+  #overlay p{font-size:11px;color:#888;max-width:270px;line-height:1.6;margin-bottom:16px}
+  #overlay button{background:#7fff00;color:#050508;border:none;font-family:inherit;font-weight:bold;font-size:12px;padding:9px 24px;border-radius:5px;cursor:pointer;letter-spacing:2px}
+  #overlay button:active{background:#adff2f}
+  #btns{margin-top:10px;display:flex;gap:8px}
+  #btns button{background:#0a0d04;border:1px solid #1a2200;color:#888;padding:6px 12px;font-family:inherit;font-size:11px;cursor:pointer;border-radius:5px}
+  #btns button:hover{border-color:#7fff00}
+  #info{margin-top:7px;font-size:9.5px;color:#333;text-align:center;max-width:320px}
+</style>
+</head>
+<body>
+<h1>VOID DROP</h1>
+<div id="sub">Day 9 — clear lines, survive the void</div>
+<div id="main">
+  <div id="wrap">
+    <canvas id="g" width="200" height="400"></canvas>
+    <div id="overlay">
+      <h2>VOID DROP</h2>
+      <p>← → or swipe to move. ↑ or tap to rotate. ↓ or swipe down to soft-drop. Clear lines to score. 4-line clear = TETRIS bonus.</p>
+      <button id="startBtn">DROP</button>
+    </div>
+  </div>
+  <div id="side">
+    <div class="panel"><label>SCORE</label><div class="val" id="scoreV">0</div></div>
+    <div class="panel"><label>BEST</label><div class="val" id="bestV">0</div></div>
+    <div class="panel"><label>LEVEL</label><div class="val" id="levelV">1</div></div>
+    <div class="panel"><label>LINES</label><div class="val" id="linesV">0</div></div>
+    <div class="panel"><label>NEXT</label><canvas id="nextCv" width="72" height="60"></canvas></div>
+  </div>
+</div>
+<div id="btns">
+  <button id="muteBtn">SND: ON</button>
+  <button id="restartBtn">RESTART</button>
+</div>
+<div id="info">Swipe ←→ move · Swipe ↓ drop · Tap board to rotate · Hold ↓ for fast drop</div>
+
+<script>
+(function(){
+/* ── Audio ── */
+var AC=null,muted=false;
+function ac(){if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();return AC;}
+function tone(f,d,t,v){
+  if(muted)return;
+  try{var c=ac(),o=c.createOscillator(),g=c.createGain();
+    o.type=t||'square';o.frequency.setValueAtTime(f,c.currentTime);
+    g.gain.setValueAtTime(v||.05,c.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001,c.currentTime+d);
+    o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+d);}catch(e){}
+}
+function sndMove(){tone(180,.04,'square',.03);}
+function sndRotate(){tone(320,.06,'sine',.04);}
+function sndLock(){tone(120,.08,'square',.05);}
+function sndLine(n){
+  var freqs=[440,550,660,880];
+  for(var i=0;i<n;i++)(function(i){setTimeout(function(){tone(freqs[Math.min(i,3)],.1,'square',.06);},i*70);})(i);
+}
+function sndDead(){tone(220,.12,'sawtooth',.08);setTimeout(function(){tone(140,.2,'sawtooth',.09);},120);setTimeout(function(){tone(80,.28,'sawtooth',.1);},280);}
+function sndStart(){tone(440,.08,'square',.05);}
+function unlock(){try{var c=ac();if(c.state==='suspended')c.resume();}catch(e){}}
+document.addEventListener('touchstart',unlock,{once:true});
+document.addEventListener('click',unlock,{once:true});
+
+/* ── Grid ── */
+var COLS=10,ROWS=20,CELL=20;
+var cv=document.getElementById('g'),cx=cv.getContext('2d'),W=cv.width,H=cv.height;
+var nc=document.getElementById('nextCv'),ncx=nc.getContext('2d');
+var overlay=document.getElementById('overlay');
+var oH2=overlay.querySelector('h2'),oP=overlay.querySelector('p'),startBtn=document.getElementById('startBtn');
+var scoreV=document.getElementById('scoreV'),bestV=document.getElementById('bestV');
+var levelV=document.getElementById('levelV'),linesV=document.getElementById('linesV');
+
+/* ── Pieces ── */
+var PIECES=[
+  {cells:[[0,1],[1,1],[2,1],[3,1]],col:'#00e5ff'},        // I
+  {cells:[[0,0],[0,1],[1,1],[2,1]],col:'#ff8c00'},        // J
+  {cells:[[2,0],[0,1],[1,1],[2,1]],col:'#0044ff'},        // L
+  {cells:[[0,0],[1,0],[0,1],[1,1]],col:'#ffe600'},        // O
+  {cells:[[1,0],[2,0],[0,1],[1,1]],col:'#7fff00'},        // S
+  {cells:[[1,0],[0,1],[1,1],[2,1]],col:'#cc00ff'},        // T
+  {cells:[[0,0],[1,0],[1,1],[2,1]],col:'#ff2244'},        // Z
+];
+
+function rotateCW(cells){
+  var mx=cells.reduce(function(m,c){return Math.max(m,c[0]);},0);
+  return cells.map(function(c){return[c[1],mx-c[0]];});
+}
+
+function mkPiece(idx){
+  var p=PIECES[idx];
+  return{cells:p.cells.map(function(c){return c.slice();}),col:p.col,x:3,y:0};
+}
+
+/* ── State ── */
+var board,piece,nextIdx,score,best=0,level,lines,running=false,dropTimer,dropInterval,softDrop,lockDelay,particles;
+
+function emptyBoard(){
+  var b=[];
+  for(var r=0;r<ROWS;r++){var row=[];for(var c=0;c<COLS;c++)row.push(null);b.push(row);}
+  return b;
+}
+
+function resetState(){
+  board=emptyBoard();
+  score=0;level=1;lines=0;particles=[];
+  dropTimer=0;dropInterval=800;softDrop=false;lockDelay=0;
+  nextIdx=Math.floor(Math.random()*PIECES.length);
+  spawnPiece();
+  updateHud();
+}
+
+function spawnPiece(){
+  var idx=nextIdx;
+  nextIdx=Math.floor(Math.random()*PIECES.length);
+  piece=mkPiece(idx);
+  if(collides(piece,0,0)){endGame();return;}
+  drawNext();
+}
+
+function updateHud(){
+  scoreV.textContent=score;
+  bestV.textContent=best;
+  levelV.textContent=level;
+  linesV.textContent=lines;
+}
+
+/* ── Logic ── */
+function collides(p,dx,dy,cells){
+  cells=cells||p.cells;
+  for(var i=0;i<cells.length;i++){
+    var nx=p.x+cells[i][0]+dx,ny=p.y+cells[i][1]+dy;
+    if(nx<0||nx>=COLS||ny>=ROWS)return true;
+    if(ny>=0&&board[ny][nx])return true;
+  }
+  return false;
+}
+
+function tryRotate(){
+  var rot=rotateCW(piece.cells);
+  var kicks=[0,-1,1,-2,2];
+  for(var k=0;k<kicks.length;k++){
+    if(!collides(piece,kicks[k],0,rot)){
+      piece.cells=rot;piece.x+=kicks[k];sndRotate();return;
+    }
+  }
+}
+
+function moveLeft(){if(!collides(piece,-1,0)){piece.x--;sndMove();}}
+function moveRight(){if(!collides(piece,1,0)){piece.x++;sndMove();}}
+function hardDrop(){while(!collides(piece,0,1))piece.y++;lockPiece();}
+
+function lockPiece(){
+  piece.cells.forEach(function(c){
+    var nx=piece.x+c[0],ny=piece.y+c[1];
+    if(ny>=0)board[ny][nx]=piece.col;
+  });
+  sndLock();
+  clearLines();
+  spawnPiece();
+  dropTimer=0;
+}
+
+function clearLines(){
+  var cleared=0;
+  for(var r=ROWS-1;r>=0;r--){
+    if(board[r].every(function(c){return c!==null;})){
+      /* particle burst for cleared row */
+      for(var c=0;c<COLS;c++){
+        burst(c*CELL+CELL/2,r*CELL+CELL/2,board[r][c]);
+      }
+      board.splice(r,1);
+      board.unshift(new Array(COLS).fill(null));
+      cleared++;r++;
+    }
+  }
+  if(cleared===0)return;
+  sndLine(cleared);
+  var pts=[0,100,300,500,800];
+  score+=(pts[cleared]||1000)*level;
+  if(cleared===4)score+=400*level;/* tetris bonus already in pts[4] */
+  lines+=cleared;
+  level=Math.floor(lines/10)+1;
+  dropInterval=Math.max(80,800-level*70);
+  if(score>best)best=score;
+  updateHud();
+}
+
+/* ── Particles ── */
+function burst(x,y,col){
+  for(var i=0;i<5;i++){
+    var a=Math.random()*Math.PI*2,sp=1+Math.random()*2.5;
+    particles.push({x:x,y:y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,life:18,max:18,col:col||'#7fff00'});
+  }
+}
+
+/* ── Drop ── */
+function update(dt){
+  dropTimer+=dt*(softDrop?5:1);
+  if(dropTimer>=dropInterval){
+    dropTimer=0;
+    if(collides(piece,0,1)){
+      lockDelay+=dt*(softDrop?5:1);
+      if(lockDelay>=300)lockPiece();
+    } else {
+      piece.y++;lockDelay=0;
+    }
+  }
+  for(var i=particles.length-1;i>=0;i--){
+    var p=particles[i];
+    p.x+=p.vx;p.y+=p.vy;p.vy+=0.1;p.life--;
+    if(p.life<=0)particles.splice(i,1);
+  }
+}
+
+/* ── Draw ── */
+function drawCell(ctx,x,y,col,alpha){
+  ctx.globalAlpha=alpha||1;
+  ctx.fillStyle=col;
+  ctx.shadowColor=col;ctx.shadowBlur=6;
+  ctx.fillRect(x+1,y+1,CELL-2,CELL-2);
+  ctx.shadowBlur=0;
+  ctx.fillStyle='rgba(255,255,255,.12)';
+  ctx.fillRect(x+1,y+1,CELL-2,3);
+  ctx.globalAlpha=1;
+}
+
+function ghostY(){
+  var gy=0;
+  while(!collides(piece,0,gy+1))gy++;
+  return piece.y+gy;
+}
+
+function draw(){
+  cx.clearRect(0,0,W,H);
+  cx.fillStyle='#050508';cx.fillRect(0,0,W,H);
+  /* grid lines */
+  cx.strokeStyle='rgba(127,255,0,.04)';cx.lineWidth=.5;
+  for(var c=0;c<=COLS;c++){cx.beginPath();cx.moveTo(c*CELL,0);cx.lineTo(c*CELL,H);cx.stroke();}
+  for(var r=0;r<=ROWS;r++){cx.beginPath();cx.moveTo(0,r*CELL);cx.lineTo(W,r*CELL);cx.stroke();}
+  /* board */
+  for(var row=0;row<ROWS;row++)for(var col=0;col<COLS;col++)
+    if(board[row][col])drawCell(cx,col*CELL,row*CELL,board[row][col]);
+  /* ghost */
+  var gy2=ghostY();
+  piece.cells.forEach(function(c){
+    if(piece.y+c[1]>=0)return;
+    var gx=piece.x+c[0],gr=gy2+c[1];
+    cx.strokeStyle=piece.col;cx.lineWidth=1;cx.globalAlpha=.25;
+    cx.strokeRect(gx*CELL+1,gr*CELL+1,CELL-2,CELL-2);cx.globalAlpha=1;
+  });
+  piece.cells.forEach(function(c){
+    var gx=piece.x+c[0],gr=gy2+c[1];
+    cx.strokeStyle=piece.col;cx.lineWidth=1;cx.globalAlpha=.22;
+    cx.strokeRect(gx*CELL+1,gr*CELL+1,CELL-2,CELL-2);cx.globalAlpha=1;
+  });
+  /* active piece */
+  piece.cells.forEach(function(c){
+    var px=piece.x+c[0],py=piece.y+c[1];
+    if(py>=0)drawCell(cx,px*CELL,py*CELL,piece.col);
+  });
+  /* particles */
+  particles.forEach(function(p){
+    cx.globalAlpha=p.life/p.max;cx.fillStyle=p.col;
+    cx.beginPath();cx.arc(p.x,p.y,2*(p.life/p.max),0,Math.PI*2);cx.fill();
+  });cx.globalAlpha=1;
+}
+
+function drawNext(){
+  ncx.clearRect(0,0,nc.width,nc.height);
+  ncx.fillStyle='#0a0d04';ncx.fillRect(0,0,nc.width,nc.height);
+  var p=PIECES[nextIdx];
+  var minX=p.cells.reduce(function(m,c){return Math.min(m,c[0]);},99);
+  var minY=p.cells.reduce(function(m,c){return Math.min(m,c[1]);},99);
+  var maxX=p.cells.reduce(function(m,c){return Math.max(m,c[0]);},-99);
+  var maxY=p.cells.reduce(function(m,c){return Math.max(m,c[1]);},-99);
+  var pw=(maxX-minX+1)*16,ph=(maxY-minY+1)*16;
+  var ox=(nc.width-pw)/2-(minX*16),oy=(nc.height-ph)/2-(minY*16);
+  p.cells.forEach(function(c){
+    ncx.fillStyle=p.col;ncx.shadowColor=p.col;ncx.shadowBlur=5;
+    ncx.fillRect(ox+c[0]*16+1,oy+c[1]*16+1,14,14);ncx.shadowBlur=0;
+  });
+}
+
+/* ── Loop ── */
+var lastT=null;
+function loop(ts){
+  if(!running)return;
+  if(lastT===null)lastT=ts;
+  var dt=Math.min(ts-lastT,50);lastT=ts;
+  update(dt);draw();
+  requestAnimationFrame(loop);
+}
+
+function startGame(){resetState();running=true;lastT=null;overlay.style.display='none';sndStart();requestAnimationFrame(loop);}
+function endGame(){
+  running=false;sndDead();
+  if(score>best)best=score;
+  updateHud();
+  setTimeout(function(){
+    oH2.textContent='VOID';
+    oP.textContent='Score: '+score+'  •  Best: '+best+'  •  Lines: '+lines+'  •  Level: '+level;
+    startBtn.textContent='RETRY';
+    overlay.style.display='flex';
+  },350);
+}
+
+/* ── Input ── */
+startBtn.addEventListener('click',startGame);
+document.getElementById('restartBtn').addEventListener('click',function(){
+  running=false;
+  oH2.textContent='VOID DROP';
+  oP.textContent='\u2190 \u2192 or swipe to move. \u2191 or tap to rotate. \u2193 or swipe down to soft-drop. Clear lines to score. 4-line clear = TETRIS bonus.';
+  startBtn.textContent='DROP';
+  overlay.style.display='flex';resetState();
+});
+document.getElementById('muteBtn').addEventListener('click',function(){muted=!muted;this.textContent=muted?'SND: OFF':'SND: ON';});
+
+/* keyboard */
+var keys={};
+document.addEventListener('keydown',function(e){
+  if(!running)return;
+  var k=e.key;
+  if(k==='ArrowLeft'||k==='a'){moveLeft();e.preventDefault();}
+  else if(k==='ArrowRight'||k==='d'){moveRight();e.preventDefault();}
+  else if(k==='ArrowUp'||k==='w'){tryRotate();e.preventDefault();}
+  else if(k==='ArrowDown'||k==='s'){softDrop=true;e.preventDefault();}
+  else if(k===' '){hardDrop();e.preventDefault();}
+});
+document.addEventListener('keyup',function(e){if(e.key==='ArrowDown'||e.key==='s')softDrop=false;});
+
+/* touch swipe + tap */
+var tx0=0,ty0=0,tTime=0;
+cv.addEventListener('touchstart',function(e){
+  e.preventDefault();
+  tx0=e.touches[0].clientX;ty0=e.touches[0].clientY;tTime=Date.now();
+},{passive:false});
+cv.addEventListener('touchend',function(e){
+  e.preventDefault();
+  if(!running)return;
+  var dx=e.changedTouches[0].clientX-tx0,dy=e.changedTouches[0].clientY-ty0;
+  var dist=Math.sqrt(dx*dx+dy*dy);
+  var dt2=Date.now()-tTime;
+  if(dist<18&&dt2<220){tryRotate();return;}/* tap = rotate */
+  if(Math.abs(dx)>Math.abs(dy)){
+    if(dx>24)moveRight();else if(dx<-24)moveLeft();
+  } else {
+    if(dy>24){softDrop=true;setTimeout(function(){softDrop=false;},350);}
+    else if(dy<-40)hardDrop();
+  }
+},{passive:false});
+
+resetState();
+})();
+</script>
+</body>
+</html>
